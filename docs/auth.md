@@ -176,23 +176,16 @@ Enforced at the edge, so it depends on which deployment you run:
 
 | Config | Auth endpoints | Everything else |
 |---|---|---|
-| [`nginx.prod.conf`](../deploy/nginx.prod.conf) | 5 req/min per IP, burst 3 | 120 req/min, burst 30 |
 | [`nginx.cloudflared.conf`](../deploy/nginx.cloudflared.conf) | 5 req/min per IP, burst 3 | 120 req/min, burst 30 |
 | [`nginx.conf`](../deploy/nginx.conf) (dev) | none | none |
 
-Both production configs key the limit on the **real visitor IP**, not on
+The production config keys the limit on the **real visitor IP**, not on
 `$remote_addr` as Cloudflare presents it — bucketing every user behind a handful
 of edge IPs would throttle innocent traffic while barely slowing an attacker.
-They get there differently, and the difference is the security boundary:
-
-- `nginx.prod.conf` uses `set_real_ip_from` with Cloudflare's published ranges
-  plus `real_ip_header CF-Connecting-IP`. A request from anywhere else keeps its
-  true `$remote_addr` and **cannot spoof the header**. Refresh that range list
-  from <https://www.cloudflare.com/ips/> periodically.
 - `nginx.cloudflared.conf` trusts `CF-Connecting-IP` unconditionally, which is
   safe **only** because the tunnel container is the sole route to nginx and the
   compose file publishes no host ports. Publish one and the limiter is bypassable.
 
 Since the limit is at the edge, anything that reaches the API directly is
-unlimited. Today nothing can — neither production compose publishes `api:8000`.
+unlimited. Today nothing can — the production compose publishes no ports at all.
 That is an invariant worth keeping, not an accident.
