@@ -265,7 +265,9 @@ def test_the_link_falls_back_to_the_api_when_no_app_is_configured(monkeypatch) -
     bare verify endpoint."""
     monkeypatch.setattr(settings, "student_app_url", "")
     monkeypatch.setattr(settings, "public_base_url", "https://api.example.edu")
-    assert verification_link("abc") == "https://api.example.edu/verify?token=abc"
+    assert verification_link("abc") == (
+        "https://api.example.edu/api/v1/auth/verify-email?token=abc"
+    )
 
 
 def test_a_token_is_url_encoded_into_the_link() -> None:

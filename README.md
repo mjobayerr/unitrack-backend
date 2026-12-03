@@ -291,58 +291,57 @@ Real `.env` is gitignored — never commit secrets.
 
 ---
 
-## Deploying to a VPS (behind Cloudflare)
+## Deploying to a VPS (Cloudflare Tunnel)
 
-The dev `docker-compose.yml` publishes Postgres/Redis/Elasticsearch on host
-ports so the local `uv` workflow can reach them. **On a public VPS those ports
-would expose the databases to the internet**, so production uses a separate
-[`docker-compose.prod.yml`](docker-compose.prod.yml) that publishes only nginx.
-
-Topology:
+Production is [`docker-compose.cloudflared.yml`](docker-compose.cloudflared.yml):
+the backend only (Postgres, Redis, Elasticsearch, API, worker, nginx) plus a
+`cloudflared` connector. **No host port is published** — cloudflared dials out
+to Cloudflare, so the VPS firewall needs only SSH. The web frontends deploy from
+their own repo.
 
 ```
-Flutter app ──HTTPS──► Cloudflare ──HTTPS──► VPS :443 nginx ──► api:8000
-             api.kodewithmj.xyz   (Full Strict)   (internal Docker network:
-                                                    postgres · redis · es · worker)
+client ──HTTPS──► Cloudflare ──tunnel──► cloudflared ──► nginx:80 ──► api:8000
+         api.internetgk.com                (internal Docker network:
+                                            postgres · redis · es · worker)
 ```
 
 Steps on a fresh 4 GB+ VPS (Ubuntu):
 
 ```bash
 # 1. Elasticsearch needs this or it crash-loops on boot
-sudo sysctl -w vm.max_map_count=262144      # persist in /etc/sysctl.conf
+echo 'vm.max_map_count=262144' | sudo tee /etc/sysctl.d/99-elasticsearch.conf && sudo sysctl --system
 
-# 2. firewall: only SSH + HTTPS reach the box
-sudo ufw allow 22 && sudo ufw allow 443 && sudo ufw enable
+# 2. firewall: SSH only — the tunnel needs no inbound port
+sudo ufw allow 22/tcp && sudo ufw enable
 
-# 3. secrets
-cp .env.prod.example .env.prod              # then fill every CHANGE_ME
+# 3. secrets: fill every CHANGE_ME
+cp .env.prod.example .env.prod
 python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> JWT_SECRET
-openssl rand -base64 24                      # -> POSTGRES_PASSWORD, REDIS_PASSWORD
+openssl rand -hex 24   # -> POSTGRES/REDIS/ELASTICSEARCH passwords (hex: they go in URLs)
 
-# 4. TLS: Cloudflare Origin Certificate (free, 15-year), saved as
-#    deploy/certs/origin.pem and deploy/certs/origin.key
+# 4. Cloudflare Zero Trust > Networks > Tunnels: create a tunnel (Docker),
+#    public hostname api.internetgk.com -> http://nginx:80, paste the token
+#    into .env.prod as CLOUDFLARE_TUNNEL_TOKEN. SSL/TLS mode: Full.
 
-# 5. DNS: A record  api.kodewithmj.xyz -> VPS IP, proxied (orange cloud)
-#    Cloudflare SSL/TLS mode: Full (Strict).  NOT Flexible.
+# 5. up (migrations run in the one-shot `init` service)
+docker compose -f docker-compose.cloudflared.yml --env-file .env.prod up -d --build
 
-# 6. up
-docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
-docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm api alembic upgrade head
+# 6. first admin (no seed data in prod)
+docker compose -f docker-compose.cloudflared.yml --env-file .env.prod run --rm \
+  -e ADMIN_EMAIL=you@example.com -e ADMIN_PASSWORD='...' api python -m scripts.seed_admin
 ```
 
 Then point the app's release build at it:
-`flutter build apk --release --dart-define=UNITRACK_BASE_URL=https://api.kodewithmj.xyz`
+`flutter build apk --release --dart-define=UNITRACK_BASE_URL=https://api.internetgk.com`
 
 **Security checklist** (details in the deploy files' comments):
 
 | Do | Why |
 |---|---|
-| Never publish DB ports on the VPS | An open Redis/Postgres on the internet is compromised in minutes — the prod compose already omits them |
+| Never publish a port in the prod compose | nginx trusts `CF-Connecting-IP` because the tunnel is its only route in; a published port makes the rate limiter spoofable and exposes the databases |
 | Real `JWT_SECRET` | Default lets anyone forge an admin token |
-| Strong Postgres + Redis passwords | Default `unitrack` / no-auth is trivially breached |
-| Cloudflare **Full (Strict)**, never Flexible | Flexible leaves Cloudflare→origin in cleartext |
-| `ufw` to 22 + 443 only | Defense in depth behind the port choices |
+| Strong Postgres / Redis / Elasticsearch passwords | The compose refuses to start without them |
+| `ufw` to 22 only | Defense in depth behind the no-ports rule |
 
 Since hardened: Elasticsearch runs with `xpack.security` and the app
 authenticates; `/auth/login` and `/auth/register` are rate limited in nginx
@@ -355,7 +354,7 @@ Still open: an ES replica + snapshot policy — single-node ES is not durable.
 
 - **`audit_logs`** (spec §6): who did what, as a trail rather than a column on the affected row.
 - **Reports** (§10) — `orders` and `tickets` now exist to aggregate.
-- **ES hardening**: single-node ES is not durable — add a replica + snapshot policy before production; report/fraud jobs must query ES, not Postgres joins. Elasticsearch also still runs with `xpack.security` off, kept off the public network rather than authenticated.
+- **ES hardening**: single-node ES is not durable — add a replica + snapshot policy before production; report/fraud jobs must query ES, not Postgres joins.
 - **Refresh-token reuse detection**: rotation and revocation are in place; detecting a *replayed* old refresh token and killing the whole family is the next step.
 
 Build order: **P1 money & identity → P2 live ops → P3 validation & ETA → P4 reports & polish**.

@@ -14,12 +14,11 @@
 #
 # Topology
 # --------
-#   api.kodewithmj.xyz      --tunnel--> cloudflared --> nginx:80    --> api:8000
-#   adm.kodewithmj.xyz      --tunnel--> cloudflared --> admin:3000  --> api:8000
-#   unitrack.kodewithmj.xyz --tunnel--> cloudflared --> student:3001 --> api:8000
+#   api.internetgk.com --tunnel--> cloudflared --> nginx:80 --> api:8000
 #
-# One tunnel, three public hostnames. The hostname-to-service mapping lives in
-# the Cloudflare dashboard, not in this file.
+# Backend only — the web frontends deploy from their own repo. More subdomains
+# can ride the same tunnel; the hostname-to-service mapping lives in the
+# Cloudflare dashboard, not in this file.
 #
 # Pre-flight on the VPS
 # ---------------------
@@ -30,7 +29,7 @@
 #   3. .env.prod filled in, every CHANGE_ME replaced.
 #   4. Cloudflare Zero Trust > Networks > Tunnels > Create a tunnel
 #        - Connector type: Docker
-#        - Public hostnames, all three, pointing at the services above
+#        - Public hostname api.internetgk.com -> http://nginx:80
 #        - Paste the token into .env.prod as CLOUDFLARE_TUNNEL_TOKEN
 #   5. Cloudflare dashboard > SSL/TLS > Full. The origin is plain HTTP inside
 #      Docker; "Full (strict)" would demand a cert nginx is not serving.
@@ -139,33 +138,6 @@ services:
       - ./deploy/nginx.cloudflared.conf:/etc/nginx/conf.d/default.conf:ro
     restart: unless-stopped
 
-  admin:
-    build:
-      context: ../unitrack-web
-      args:
-        APP: admin
-    environment:
-      # Straight to the API, deliberately bypassing nginx: its rate limiter keys
-      # on the client IP, which for these server-side calls is this one
-      # container. Every operator would share a single 120 r/m bucket.
-      UNITRACK_API_URL: http://api:8000
-      PORT: "3000"
-    depends_on:
-      api: {condition: service_healthy}
-    restart: unless-stopped
-
-  student:
-    build:
-      context: ../unitrack-web
-      args:
-        APP: student
-    environment:
-      UNITRACK_API_URL: http://api:8000
-      PORT: "3001"
-    depends_on:
-      api: {condition: service_healthy}
-    restart: unless-stopped
-
   cloudflared:
     image: cloudflare/cloudflared:latest
     # --no-autoupdate keeps the running version equal to the image tag. An
@@ -176,8 +148,6 @@ services:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?get from Cloudflare Zero Trust > Tunnels}
     depends_on:
       - nginx
-      - admin
-      - student
     restart: unless-stopped
 
 volumes:

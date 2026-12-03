@@ -20,7 +20,8 @@ charged for the fraud, and the admin gets something to look at.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+import uuid
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,10 +36,17 @@ class RedemptionRejected(Exception):
     """The boarding cannot be recorded at all, with a reason for the helper."""
 
 
+# How far ahead of the server a scan's `redeemed_at` may be: the code's own
+# slice tolerance (±30 s) plus some phone-clock slack.
+MAX_SCAN_CLOCK_SKEW = timedelta(minutes=2)
+
+
 async def _ticket_for(db: AsyncSession, ticket_id: str) -> Ticket:
     try:
-        ticket = await db.get(Ticket, ticket_id)
-    except Exception as exc:  # noqa: BLE001 - a malformed uuid is just a bad code
+        # FOR UPDATE: two helpers syncing different codes for one ticket at once
+        # would otherwise both read rides_remaining=1 and both deduct.
+        ticket = await db.get(Ticket, uuid.UUID(ticket_id), with_for_update=True)
+    except (ValueError, TypeError) as exc:  # a malformed uuid is just a bad code
         raise RedemptionRejected("unknown ticket") from exc
     if ticket is None:
         raise RedemptionRejected("unknown ticket")
@@ -129,14 +137,23 @@ async def redeem(
     except AttributeError as exc:
         raise RedemptionRejected("malformed code") from exc
 
+    # Freshness is judged at the moment of the scan, not of the sync: an offline
+    # boarding uploaded an hour later carries a code that was fresh *then*. The
+    # helper app stamps `redeemed_at` on the server-corrected clock. A stamp from
+    # the future is no scan at all.
+    if redeemed_at.tzinfo is None:  # a naive stamp is UTC; comparing it would raise
+        redeemed_at = redeemed_at.replace(tzinfo=UTC)
+    if redeemed_at > now + MAX_SCAN_CLOCK_SKEW:
+        raise RedemptionRejected("scan time is in the future")
+
     ticket = await _ticket_for(db, head)
 
     try:
-        payload = verify_qr(code, ticket.qr_public_key, now.timestamp())
+        payload = verify_qr(code, ticket.qr_public_key, redeemed_at.timestamp())
     except InvalidQr as exc:
         raise RedemptionRejected(str(exc)) from exc
 
-    _check_valid_window(ticket, now)
+    _check_valid_window(ticket, redeemed_at)
 
     # Has any device already reported this exact code?
     seen = (

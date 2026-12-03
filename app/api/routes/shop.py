@@ -36,7 +36,7 @@ from app.models.user import Student
 from app.repositories import commerce as commerce_repo
 from app.repositories import users as user_repo
 from app.schemas.commerce import CheckoutOut, OrderCreate, OrderOut, ProductOut, TicketOut
-from app.services.settlement import AMOUNT_MISMATCH, PAID, apply_validation
+from app.services.settlement import AMOUNT_MISMATCH, PAID, TRAN_MISMATCH, apply_validation
 
 logger = logging.getLogger("unitrack.shop")
 
@@ -258,6 +258,9 @@ async def _settle(db: AsyncSession, gateway: SslCommerzClient, fields: dict) -> 
     # arguing with the gateway about this payment has to work from.
     validation.setdefault("val_id", val_id)
     outcome = await apply_validation(db, order, validation)
+
+    if outcome == TRAN_MISMATCH:
+        raise SettlementError(status.HTTP_400_BAD_REQUEST, "Payment does not belong to this order")
 
     if outcome == AMOUNT_MISMATCH:
         await db.commit()

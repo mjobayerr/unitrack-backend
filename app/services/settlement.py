@@ -30,6 +30,7 @@ PAID = "paid"
 FAILED = "failed"
 AMOUNT_MISMATCH = "amount_mismatch"
 UNDER_REVIEW = "under_review"
+TRAN_MISMATCH = "tran_mismatch"
 
 
 async def issue_ticket(db: AsyncSession, order: Order) -> None:
@@ -77,7 +78,22 @@ async def apply_validation(
        the payer chose. Trusting the status alone sells a 100 BDT ticket for 1.
     3. Is it risky? SSLCommerz asking for review is a chargeback waiting to
        happen, so the order is held rather than settled.
+
+    Before all three: is this payment for *this* order? The `val_id` arrives in
+    an unauthenticated request next to a `tran_id` the caller chose, so without
+    this one genuine payment's `val_id` settles every same-priced order it is
+    posted against — pay once, collect a ticket per order. The order is left
+    untouched, so a mismatched report cannot fail someone else's order either.
     """
+    if str(validation.get("tran_id") or "") != order.tran_id:
+        logger.error(
+            "validation for tran_id %r presented against order %s (%s) — refusing",
+            validation.get("tran_id"),
+            order.id,
+            order.tran_id,
+        )
+        return TRAN_MISMATCH
+
     order.raw_payload = validation
     order.gateway_val_id = validation.get("val_id") or order.gateway_val_id
     order.gateway_bank_tran_id = validation.get("bank_tran_id")

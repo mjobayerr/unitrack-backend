@@ -38,7 +38,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.sslcommerz import GatewayError, SslCommerzClient, payment_succeeded
 from app.db.session import SessionLocal
 from app.models.commerce import Order, OrderStatus
-from app.services.settlement import AMOUNT_MISMATCH, PAID, apply_validation
+from app.services.settlement import AMOUNT_MISMATCH, PAID, TRAN_MISMATCH, apply_validation
 
 logger = logging.getLogger("unitrack.worker.reconciler")
 
@@ -151,6 +151,9 @@ async def reconcile_once(gateway: SslCommerzClient) -> dict[str, int]:
             # validationserverAPI answers 500 for an already-validated val_id —
             # observed on a real sandbox payment, which would have left a paid
             # order stuck open forever.
+            # The element was fetched by this order's own tran_id, so it is this
+            # order's record even if the gateway left the field out.
+            paid.setdefault("tran_id", order.tran_id)
             outcome = await apply_validation(db, order, paid)
             if outcome == PAID:
                 tally["settled"] += 1
@@ -159,9 +162,10 @@ async def reconcile_once(gateway: SslCommerzClient) -> dict[str, int]:
                     "ticket issued late",
                     order.id,
                 )
-            elif outcome == AMOUNT_MISMATCH:
+            elif outcome in (AMOUNT_MISMATCH, TRAN_MISMATCH):
                 tally["mismatch"] += 1
-                logger.error("order %s settled for the wrong amount — needs a human", order.id)
+                logger.error("order %s: gateway record does not match (%s) — needs a human",
+                             order.id, outcome)
 
         try:
             await db.commit()

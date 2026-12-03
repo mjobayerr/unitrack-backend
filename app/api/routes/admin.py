@@ -221,7 +221,13 @@ async def reinstate_user(
     user.status = UserStatus.active
     helper = await user_repo.helper_by_user_id(db, user_id)
     if helper is not None:
-        helper.status = HelperStatus.approved
+        if helper.approved_by is not None:
+            helper.status = HelperStatus.approved
+        else:
+            # Suspended while still waiting for approval: reinstating undoes the
+            # suspension, not the approval step it never passed.
+            helper.status = HelperStatus.pending
+            user.status = UserStatus.pending_approval
     await db.commit()
 
     # RULE 3 again, in the direction that costs the user rather than the system:

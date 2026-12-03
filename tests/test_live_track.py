@@ -160,16 +160,26 @@ def _active_student() -> tuple[uuid.UUID, str, str]:
     return user_id, token, principal_json
 
 
-def _client_with_redis(redis: _FakeRedis) -> TestClient:
+class _FakeSession:
+    """Every DB query is monkeypatched away in these tests; the session only
+    records that the stream hands its connection back between ticks."""
+
+    def __init__(self) -> None:
+        self.closes = 0
+
+    async def close(self) -> None:
+        self.closes += 1
+
+
+def _client_with_redis(redis: _FakeRedis, session: _FakeSession | None = None) -> TestClient:
     app = create_app()
+    session = session or _FakeSession()
 
     async def _fake_get_redis() -> _FakeRedis:
         return redis
 
     async def _fake_get_db():
-        # Every DB access is monkeypatched away in these tests; the session is a
-        # sentinel that must never be queried.
-        yield object()
+        yield session
 
     app.dependency_overrides[ws_track.get_redis] = _fake_get_redis
     app.dependency_overrides[ws_track.get_db] = _fake_get_db
@@ -216,9 +226,13 @@ def test_ws_streams_a_frame_for_a_valid_token(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(live_track, "route_exists", _async_return(True))
     monkeypatch.setattr(live_track.roster_cache, "get", _async_return([ref]))
 
-    client = _client_with_redis(redis)
+    session = _FakeSession()
+    client = _client_with_redis(redis, session)
     with client.websocket_connect(f"/api/v1/ws/track/{ROUTE_ID}?token={token}") as ws:
         frame = ws.receive_json()
+
+    # The pooled connection is released between ticks, not held for the socket's life.
+    assert session.closes >= 1
 
     assert frame["type"] == "positions"
     assert frame["route_id"] == str(ROUTE_ID)

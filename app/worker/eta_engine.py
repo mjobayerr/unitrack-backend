@@ -169,7 +169,10 @@ async def compute_for_trip(r, es, trip: Trip, now: datetime) -> int:
         # The whole window, not just the latest fix: at 25 km/h a bus covers
         # 400 m between passes and would otherwise drive past a stop unseen.
         advanced = advance_progress(points, fixes, progress)
-        if advanced is not None and advanced is not progress:
+        # Saved every pass, not only on advance: the key has a TTL, and a bus
+        # stuck between two stops for half an hour would otherwise lose its
+        # progress and rewind its estimates.
+        if advanced is not None:
             await _save_progress(r, trip_id, advanced)
         progress = advanced
 

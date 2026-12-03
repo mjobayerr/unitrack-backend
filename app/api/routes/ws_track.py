@@ -129,6 +129,11 @@ async def _stream(websocket: WebSocket, r: Redis, db: AsyncSession, route_id: uu
     while websocket.client_state == WebSocketState.CONNECTED:
         now = datetime.now(UTC)
         refs = await live_track.roster_cache.get(db, route_id)
+        # Hand the pooled connection back between ticks. A socket lives for
+        # minutes, and an open session holds its connection (idle in
+        # transaction) the whole time, so ~15 watchers would drain the pool and
+        # stall every HTTP request. The session reconnects on its next query.
+        await db.close()
         frame = await live_track.build_frame(db, r, route_id, now, refs=refs)
         await websocket.send_json(frame.model_dump(mode="json"))
 

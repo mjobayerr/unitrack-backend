@@ -8,6 +8,8 @@ dependency), pinning the observable outcome — order status and whether a ticke
 is issued — across a refactor that moves the orchestration into a service.
 """
 
+import uuid
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
@@ -117,8 +119,10 @@ async def test_a_validated_return_issues_the_ticket(client, db, student_and_prod
     _, product = student_and_product
     monkeypatch.setattr(SslCommerzClient, "create_session", _fake_create_session)
 
+    receipts: dict[str, str] = {}  # val_id -> the tran_id the gateway paid
+
     async def _fake_validate(self, val_id: str) -> dict:
-        return _valid_response(val_id=val_id)
+        return _valid_response(val_id=val_id, tran_id=receipts[val_id])
 
     monkeypatch.setattr(SslCommerzClient, "validate", _fake_validate)
 
@@ -128,6 +132,7 @@ async def test_a_validated_return_issues_the_ticket(client, db, student_and_prod
             json={"product_id": str(product.id), "idempotency_key": "idem-0002"},
         )
         tran_id = created.json()["tran_id"]
+        receipts["VAL-1"] = tran_id
         settled = await c.post(
             "/api/v1/shop/payments/return",
             data={"tran_id": tran_id, "val_id": "VAL-1", "status": "VALID"},
@@ -140,6 +145,44 @@ async def test_a_validated_return_issues_the_ticket(client, db, student_and_prod
     assert order.status is OrderStatus.paid
     ticket = (await db.execute(select(Ticket))).scalar_one()
     assert ticket.rides_remaining == 10
+
+
+async def test_one_payment_cannot_settle_a_second_order(
+    client, db, student_and_product, monkeypatch
+):
+    """Replaying a paid order's val_id with another order's tran_id is refused."""
+    _, product = student_and_product
+    monkeypatch.setattr(SslCommerzClient, "create_session", _fake_create_session)
+    receipts: dict[str, str] = {}
+
+    async def _fake_validate(self, val_id: str) -> dict:
+        return _valid_response(val_id=val_id, tran_id=receipts[val_id], status="VALIDATED")
+
+    monkeypatch.setattr(SslCommerzClient, "validate", _fake_validate)
+
+    async with client as c:
+        paid = await c.post(
+            "/api/v1/shop/orders",
+            json={"product_id": str(product.id), "idempotency_key": "idem-0004"},
+        )
+        receipts["VAL-A"] = paid.json()["tran_id"]
+        await c.post(
+            "/api/v1/shop/payments/return",
+            data={"tran_id": receipts["VAL-A"], "val_id": "VAL-A", "status": "VALID"},
+        )
+        second = await c.post(
+            "/api/v1/shop/orders",
+            json={"product_id": str(product.id), "idempotency_key": "idem-0005"},
+        )
+        replay = await c.post(
+            "/api/v1/shop/payments/return",
+            data={"tran_id": second.json()["tran_id"], "val_id": "VAL-A", "status": "VALID"},
+        )
+
+    assert replay.status_code == 400
+    assert len((await db.execute(select(Ticket))).all()) == 1
+    target = await db.get(Order, uuid.UUID(second.json()["order_id"]))
+    assert target.status is OrderStatus.pending
 
 
 async def test_a_failed_return_issues_no_ticket(client, db, student_and_product, monkeypatch):

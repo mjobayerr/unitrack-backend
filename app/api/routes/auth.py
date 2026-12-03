@@ -15,7 +15,9 @@ from app.core.revocation import (
     claim_rotation,
     is_revoked,
     is_revoked_strict,
+    issued_before_reset,
     recall_rotation,
+    reset_sessions,
     revoke,
 )
 from app.core.security import (
@@ -302,6 +304,9 @@ async def reset_password(
     # After the password is committed, so a failed revoke cannot strand a user
     # who cannot then reset — it only leaves the just-used link briefly replayable.
     await revoke(r, claims)
+    # And sign out every existing session: whoever had the old password may
+    # still hold a refresh token. (Access tokens die on their own in 15 min.)
+    await reset_sessions(r, str(user.id), settings.refresh_token_ttl_days * 86400)
 
 
 @router.post("/register/helper", response_model=UserOut, status_code=status.HTTP_201_CREATED)
@@ -424,6 +429,9 @@ async def refresh(
         if (replacement := await recall_rotation(r, claims["jti"])) is not None:
             return TokenPair.model_validate_json(replacement)
         logger.warning("refresh token replay for user %s (jti=%s)", user_id, claims["jti"])
+        raise _INVALID_REFRESH
+
+    if await issued_before_reset(r, claims):
         raise _INVALID_REFRESH
 
     user = await user_repo.get(db, user_id)

@@ -23,11 +23,12 @@ from __future__ import annotations
 
 import logging
 from email.message import EmailMessage
+from html import escape
 from urllib.parse import quote
 
 import aiosmtplib
 
-from app.core.config import settings
+from app.core.config import API_V1_PREFIX, settings
 
 logger = logging.getLogger("unitrack.email")
 
@@ -40,7 +41,12 @@ def verification_link(token: str) -> str:
     `quote` because a JWT is base64url — safe today, but a token format that
     ever grows a `+` or `/` would silently truncate at the query parser.
     """
-    return f"{settings.verify_link_base}/verify?token={quote(token, safe='')}"
+    q = quote(token, safe="")
+    if settings.student_app_url:
+        return f"{settings.student_app_url.rstrip('/')}/verify?token={q}"
+    # No student app: the API's own GET endpoint, which activates and answers
+    # JSON. `/verify` exists only on the student app — the API would 404 it.
+    return f"{settings.public_base_url.rstrip('/')}{API_V1_PREFIX}/auth/verify-email?token={q}"
 
 
 def reset_link(token: str) -> str:
@@ -72,7 +78,7 @@ def _build(to: str, name: str, link: str) -> EmailMessage:
         f"""<!doctype html>
 <html><body style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;
                    color:#1f2937;line-height:1.55">
-  <p>Hi {name},</p>
+  <p>Hi {escape(name)},</p>
   <p>Confirm your email address to finish setting up your UniTrack account.</p>
   <p><a href="{link}"
         style="display:inline-block;background:#1a3c8f;color:#fff;
@@ -114,7 +120,7 @@ def _build_reset(to: str, name: str, link: str) -> EmailMessage:
         f"""<!doctype html>
 <html><body style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;
                    color:#1f2937;line-height:1.55">
-  <p>Hi {name},</p>
+  <p>Hi {escape(name)},</p>
   <p>We received a request to reset your UniTrack password.</p>
   <p><a href="{link}"
         style="display:inline-block;background:#1a3c8f;color:#fff;

@@ -78,7 +78,7 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     # What recipients see in From. Many relays reject a sender that is not a
     # verified identity, so this is separate from `smtp_user`.
-    smtp_from: str = "UniTrack <no-reply@kodewithmj.xyz>"
+    smtp_from: str = "UniTrack <no-reply@internetgk.com>"
     # STARTTLS on 587 is the common case; set false and use port 465 for
     # implicit TLS. Plaintext SMTP is never an option — the password would
     # cross the wire in the clear.

@@ -96,6 +96,37 @@ async def recall_rotation(r: Redis, jti: str) -> str | None:
         return None
 
 
+def sessions_reset_key(user_id: str) -> str:
+    return f"auth:sessions_reset:{user_id}"
+
+
+async def reset_sessions(r: Redis, user_id: str, refresh_ttl_s: int) -> None:
+    """Mark every refresh token this user holds right now as dead.
+
+    A password reset is often *because* someone else has the account; leaving
+    their refresh token working for its remaining 30 days would undo the reset.
+    Stored as a cut-off time rather than a list of jtis, since the server never
+    kept one. Lives as long as the longest refresh token it can outlaw.
+    """
+    try:
+        await r.set(sessions_reset_key(user_id), str(time.time()), ex=refresh_ttl_s)
+    except Exception:  # noqa: BLE001 - the password change itself already committed
+        logger.error("could not reset sessions for user %s", user_id)
+
+
+async def issued_before_reset(r: Redis, claims: dict[str, Any]) -> bool:
+    """Whether this token predates its user's last session reset. Fails
+    **closed**, like every check on the refresh path."""
+    try:
+        cutoff = await r.get(sessions_reset_key(str(claims.get("sub"))))
+    except Exception:  # noqa: BLE001
+        logger.error("session reset check unavailable, refusing sub=%s", claims.get("sub"))
+        return True
+    # `iat` is whole seconds, the cut-off is not: a token minted in the
+    # same second as the reset is treated as before it.
+    return cutoff is not None and int(claims.get("iat", 0)) <= float(cutoff)
+
+
 def _ttl_seconds(claims: dict[str, Any]) -> int:
     """Seconds until this token expires on its own, floored at 1.
 

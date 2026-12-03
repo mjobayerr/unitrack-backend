@@ -385,11 +385,11 @@ async def get_bus_history_path(
         filters.append({"term": {"trip_id": str(trip_id)}})
 
     res = await es.search(
-        index="gps_points",
+        index=GPS_INDEX,
         size=limit,
         query={"bool": {"must": filters}},
         sort=[{"ts": {"order": "asc"}}],
-       _source=["bus_id", "trip_id", "ts", "location", "speed", "heading", "accuracy"],
+        _source=["bus_id", "trip_id", "ts", "location", "speed", "heading", "accuracy"],
     )
 
     points: list[GpsPoint] = []
@@ -412,9 +412,9 @@ async def get_bus_history_path(
                 timestamp=ts,
                 latitude=float(source["location"]["lat"]),
                 longitude=float(source["location"]["lon"]),
-                speed=float(source["speed"]) if source.get("speed") else None,
-                heading=float(source["heading"]) if source.get("heading") else None,
-                accuracy=float(source["accuracy"]) if source.get("accuracy") else None,
+                speed=float(source["speed"]) if source.get("speed") is not None else None,
+                heading=float(source["heading"]) if source.get("heading") is not None else None,
+                accuracy=float(source["accuracy"]) if source.get("accuracy") is not None else None,
             )
         )
 
