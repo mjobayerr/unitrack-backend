@@ -124,7 +124,8 @@ def downgrade() -> None:
     op.execute("DROP TYPE IF EXISTS redemption_flag")
 
     op.add_column("tickets", sa.Column("qr_secret", sa.String(64), nullable=True))
-    op.execute("UPDATE tickets SET qr_secret = encode(gen_random_bytes(32), 'hex')")
+    # md5 x2, not gen_random_bytes: that needs pgcrypto, which is never installed.
+    op.execute("UPDATE tickets SET qr_secret = md5(random()::text) || md5(random()::text)")
     op.alter_column("tickets", "qr_secret", nullable=False)
     op.drop_column("tickets", "qr_public_key")
     op.drop_column("tickets", "qr_private_key")

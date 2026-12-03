@@ -38,6 +38,11 @@ async def get_redis() -> Redis:
 # --- keyspace helpers (spec §6 Redis keyspace) ---
 
 GPS_STREAM = "gps_ingest"
+# Acked entries are never removed by XACK, so without a cap the stream grows by
+# every fix ever sent until Redis runs out of memory. ~500k entries (~100 MB) is
+# hours of backlog for a full fleet if the indexer is down; older fixes beyond
+# that are dropped from the buffer, never from Elasticsearch.
+GPS_STREAM_MAXLEN = 500_000
 # ES is the sole GPS store; its indexer is the only consumer group on the stream.
 GPS_ES_CONSUMER_GROUP = "es_indexers"
 

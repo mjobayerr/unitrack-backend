@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_approved_helper
 from app.core.authz import Principal
-from app.core.redis import GPS_STREAM, bus_pos_key, fleet_channel, get_redis
+from app.core.redis import GPS_STREAM, GPS_STREAM_MAXLEN, bus_pos_key, fleet_channel, get_redis
 from app.db.session import get_db
 from app.models.ops import AlertSource
 from app.repositories import fleet as fleet_repo
@@ -293,6 +293,8 @@ async def ingest_gps(
                 "heading": str(p.heading) if p.heading is not None else "",
                 "accuracy": str(p.accuracy) if p.accuracy is not None else "",
             },
+            maxlen=GPS_STREAM_MAXLEN,
+            approximate=True,
         )
     await pipe.execute()
 

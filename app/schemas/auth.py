@@ -10,16 +10,16 @@ class StudentRegister(BaseModel):
     password: str = Field(min_length=8, max_length=128)
     name: str = Field(min_length=1, max_length=120)
     student_id_no: str = Field(min_length=1, max_length=64)
-    department: str | None = None
-    batch: str | None = None
-    phone: str | None = None
+    department: str | None = Field(default=None, max_length=120)
+    batch: str | None = Field(default=None, max_length=32)
+    phone: str | None = Field(default=None, max_length=32)
 
 
 class HelperRegister(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
     name: str = Field(min_length=1, max_length=120)
-    phone: str | None = None
+    phone: str | None = Field(default=None, max_length=32)
 
 
 class LoginRequest(BaseModel):

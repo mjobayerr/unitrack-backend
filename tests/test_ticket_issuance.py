@@ -16,7 +16,7 @@ bus door rather than loudly here.
 """
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -28,13 +28,22 @@ from app.models.commerce import (
     Order,
     OrderStatus,
     ProductType,
+    RedemptionFlag,
     Ticket,
     TicketProduct,
     TicketStatus,
 )
 from app.models.user import Student, User, UserRole, UserStatus
+from app.services import redemption
 from app.services.boarding import QrPayload, build_qr, current_slice, new_nonce, verify_qr
-from app.services.settlement import AMOUNT_MISMATCH, FAILED, PAID, apply_validation
+from app.services.redemption import RedemptionRejected, redeem
+from app.services.settlement import (
+    AMOUNT_MISMATCH,
+    FAILED,
+    PAID,
+    TRAN_MISMATCH,
+    apply_validation,
+)
 
 
 @pytest.fixture
@@ -110,7 +119,7 @@ async def test_a_paid_order_produces_a_ticket(db: AsyncSession) -> None:
     """The whole point of taking the money."""
     order = await _an_order(db)
 
-    outcome = await apply_validation(db, order, _validation())
+    outcome = await apply_validation(db, order, _validation(tran_id=order.tran_id))
     await db.commit()
 
     assert outcome == PAID
@@ -132,7 +141,7 @@ async def test_the_ticket_carries_a_working_boarding_keypair(db: AsyncSession) -
     failure that surfaces at a bus door instead of here.
     """
     order = await _an_order(db)
-    await apply_validation(db, order, _validation())
+    await apply_validation(db, order, _validation(tran_id=order.tran_id))
     await db.commit()
 
     ticket = await _ticket_for(db, order)
@@ -156,7 +165,7 @@ async def test_the_ticket_carries_a_working_boarding_keypair(db: AsyncSession) -
 async def test_every_ticket_gets_its_own_key(db: AsyncSession) -> None:
     """One shared key would let any ticket holder forge codes for every other."""
     first = await _an_order(db)
-    await apply_validation(db, first, _validation())
+    await apply_validation(db, first, _validation(tran_id=first.tran_id))
     await db.commit()
 
     second = Order(
@@ -170,7 +179,7 @@ async def test_every_ticket_gets_its_own_key(db: AsyncSession) -> None:
     )
     db.add(second)
     await db.flush()
-    await apply_validation(db, second, _validation())
+    await apply_validation(db, second, _validation(tran_id=second.tran_id))
     await db.commit()
 
     a, b = await _ticket_for(db, first), await _ticket_for(db, second)
@@ -182,7 +191,7 @@ async def test_every_ticket_gets_its_own_key(db: AsyncSession) -> None:
 async def test_rides_are_copied_from_the_product(db: AsyncSession) -> None:
     """`rides_remaining` starts full; the redemption path counts it down."""
     order = await _an_order(db)
-    await apply_validation(db, order, _validation())
+    await apply_validation(db, order, _validation(tran_id=order.tran_id))
     await db.commit()
 
     ticket = await _ticket_for(db, order)
@@ -195,7 +204,7 @@ async def test_rides_are_copied_from_the_product(db: AsyncSession) -> None:
 async def test_a_failed_payment_issues_nothing(db: AsyncSession) -> None:
     order = await _an_order(db)
 
-    outcome = await apply_validation(db, order, _validation(status="FAILED"))
+    outcome = await apply_validation(db, order, _validation(tran_id=order.tran_id, status="FAILED"))
     await db.commit()
 
     assert outcome == FAILED
@@ -207,9 +216,87 @@ async def test_underpaying_issues_nothing(db: AsyncSession) -> None:
     """A genuinely VALID response can be for an amount the payer chose."""
     order = await _an_order(db)
 
-    outcome = await apply_validation(db, order, _validation(currency_amount="1.00"))
+    outcome = await apply_validation(
+        db, order, _validation(tran_id=order.tran_id, currency_amount="1.00")
+    )
     await db.commit()
 
     assert outcome == AMOUNT_MISMATCH
     assert order.status is OrderStatus.failed
     assert await _ticket_for(db, order) is None
+
+
+async def test_another_orders_payment_settles_nothing(db: AsyncSession) -> None:
+    """One real payment's val_id, posted against a second same-priced order,
+    must not pay for that order too — and must not fail it either."""
+    target = await _an_order(db)
+    paid_for_tran_id = f"UT-{uuid.uuid4().hex[:20]}"  # another order's payment
+
+    outcome = await apply_validation(db, target, _validation(tran_id=paid_for_tran_id))
+    await db.commit()
+
+    assert outcome == TRAN_MISMATCH
+    assert target.status is OrderStatus.pending
+    assert target.raw_payload is None
+    assert await _ticket_for(db, target) is None
+
+
+async def _paid_ticket(db: AsyncSession) -> Ticket:
+    order = await _an_order(db)
+    await apply_validation(db, order, _validation(tran_id=order.tran_id))
+    await db.commit()
+    return await _ticket_for(db, order)
+
+
+def _code_at(ticket: Ticket, at: datetime) -> str:
+    return build_qr(
+        ticket.qr_private_key,
+        QrPayload(
+            ticket_id=str(ticket.id),
+            passenger_count=1,
+            time_slice=current_slice(at.timestamp()),
+            nonce=new_nonce(),
+        ),
+    )
+
+
+async def test_an_offline_boarding_synced_an_hour_later_is_recorded(
+    db: AsyncSession, monkeypatch
+) -> None:
+    """The code was fresh when scanned; the sync arriving later must not expire it."""
+    ticket = await _paid_ticket(db)
+    now = datetime.now(UTC)
+    scanned = now - timedelta(hours=1)
+    # SQLite hands datetimes back naive, so the date window (unit-tested on its
+    # own) is stubbed — and asserted to be judged at scan time, not sync time.
+    windows: list[datetime] = []
+    monkeypatch.setattr(redemption, "_check_valid_window", lambda _t, at: windows.append(at))
+
+    recorded = await redeem(
+        db,
+        code=_code_at(ticket, scanned),
+        helper_id=uuid.uuid4(),
+        device_id="phone-1",
+        redeemed_at=scanned,
+        now=now,
+    )
+
+    assert recorded.flag is RedemptionFlag.ok
+    assert ticket.rides_remaining == 9
+    assert windows == [scanned]
+
+
+async def test_a_scan_stamped_in_the_future_is_refused(db: AsyncSession) -> None:
+    ticket = await _paid_ticket(db)
+    now = datetime.now(UTC)
+    later = now + timedelta(hours=1)
+
+    with pytest.raises(RedemptionRejected, match="future"):
+        await redeem(
+            db,
+            code=_code_at(ticket, later),
+            helper_id=uuid.uuid4(),
+            device_id="phone-1",
+            redeemed_at=later,
+            now=now,
+        )

@@ -30,6 +30,7 @@ import os
 import sys
 import time
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
@@ -218,13 +219,17 @@ def main() -> int:
         f"{r.status_code} {r.text[:160]}",
     )
 
+    # Current timestamps: /track/nearby only returns fixes from the last two
+    # minutes, so a fixed date makes the Elasticsearch check fail forever.
+    fix_now = datetime.now(UTC)
     r = c.post(
         "/api/v1/helper/gps",
         json={
             "bus_id": bus["id"],
             "points": [
-                {"lat": 23.7561, "lng": 90.3720, "ts": "2026-07-23T09:00:00Z", "speed": 8.0},
-                {"lat": 23.7580, "lng": 90.3750, "ts": "2026-07-23T09:00:05Z", "speed": 9.5},
+                {"lat": 23.7561, "lng": 90.3720,
+                 "ts": (fix_now - timedelta(seconds=5)).isoformat(), "speed": 8.0},
+                {"lat": 23.7580, "lng": 90.3750, "ts": fix_now.isoformat(), "speed": 9.5},
             ],
         },
         headers=helper_h,
@@ -236,7 +241,7 @@ def main() -> int:
         "/api/v1/helper/gps",
         json={
             "bus_id": str(uuid.uuid4()),
-            "points": [{"lat": 23.7, "lng": 90.4, "ts": "2026-07-23T09:00:10Z"}],
+            "points": [{"lat": 23.7, "lng": 90.4, "ts": fix_now.isoformat()}],
         },
         headers=helper_h,
     )

@@ -165,9 +165,19 @@ function show(id) {
   document.getElementById('back').onclick = wallet;
 
   const img = document.getElementById('qr');
-  // Cache-buster: the browser would otherwise reuse the previous image and the
-  // student would present a code from an expired slice.
-  const draw = () => { img.src = `${API}/shop/tickets/${id}/qr.png?t=${Date.now()}`; };
+  // fetch, not <img src>: the image is behind the bearer token, which an <img>
+  // request cannot carry. Cache-buster so no stale slice is ever shown.
+  const draw = async () => {
+    const res = await fetch(`${API}/shop/tickets/${id}/qr.png?t=${Date.now()}`,
+                            { headers: { authorization: 'Bearer ' + token } });
+    if (res.status === 401) {
+      token = null; sessionStorage.removeItem('ut_token'); login(); return;
+    }
+    if (!res.ok) return;
+    const old = img.src;
+    img.src = URL.createObjectURL(await res.blob());
+    if (old.startsWith('blob:')) URL.revokeObjectURL(old);
+  };
   draw();
   timer = setInterval(draw, REFRESH_MS);
 }

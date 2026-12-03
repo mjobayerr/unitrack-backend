@@ -56,3 +56,4 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_buses_reg_no'), table_name='buses')
     op.drop_table('buses')
     # ### end Alembic commands ###
+    op.execute("DROP TYPE IF EXISTS bus_status")  # drop_table leaves enum types behind

@@ -60,24 +60,47 @@ def _to_doc(entry_id: str, fields: dict) -> dict:
     }
 
 
+def _docs(entries: list) -> list[dict]:
+    """Stream entries as ES docs, skipping any that cannot be parsed — one
+    malformed entry must not wedge the batch it arrived in forever."""
+    docs = []
+    for eid, fields in entries:
+        try:
+            docs.append(_to_doc(eid, fields))
+        except (KeyError, TypeError, ValueError):
+            logger.warning("dropping unparseable gps entry %s: %r", eid, fields)
+    return docs
+
+
 async def run() -> None:
     r = get_redis_client()
     es = get_es_client()
-    await _ensure_group(r)
-    await ensure_gps_index(es)
+    while True:
+        # Retried, not fatal: a cold Elasticsearch can time out creating the
+        # index, and an exception here would take every other worker job down.
+        try:
+            await _ensure_group(r)
+            await ensure_gps_index(es)
+            break
+        except Exception:  # noqa: BLE001
+            logger.exception("GPS indexer setup failed; retrying in 5s")
+            await asyncio.sleep(5)
     logger.info("GPS ES indexer running on stream %s", GPS_STREAM)
+    # "0" re-reads entries delivered to this consumer but never acked — a crash
+    # or an ES outage mid-batch. Reading only ">" would skip them for good.
+    # Once that backlog is empty, switch to new entries.
+    cursor = "0"
     while True:
         try:
             resp = await r.xreadgroup(
                 GPS_ES_CONSUMER_GROUP,
                 CONSUMER_NAME,
-                streams={GPS_STREAM: ">"},
+                streams={GPS_STREAM: cursor},
                 count=BATCH,
                 block=GPS_BLOCK_MS,
             )
         except RedisTimeoutError:
-            # An idle stream is normal, and compose sets no restart policy, so a
-            # transient read timeout must not be fatal.
+            # An idle stream is normal; a transient read timeout must not be fatal.
             continue
         except ResponseError as exc:
             if "NOGROUP" not in str(exc):
@@ -95,13 +118,23 @@ async def run() -> None:
             logger.warning("consumer group missing (%s) — recreating and resuming", exc)
             await _ensure_group(r)
             continue
-        if not resp:
+        entries = [entry for _stream, batch in (resp or []) for entry in batch]
+        if not entries:
+            cursor = ">"  # backlog drained (or nothing pending): read new entries
             continue
-        for _stream, entries in resp:
-            docs = [_to_doc(eid, fields) for eid, fields in entries]
-            await async_bulk(es, docs)
+        try:
+            # raise_on_error=False: a document ES rejects is logged and dropped
+            # rather than failing the batch, which would retry it forever.
+            _, errors = await async_bulk(es, _docs(entries), raise_on_error=False)
+            if errors:
+                logger.warning("ES rejected %d gps docs: %s", len(errors), errors[:3])
             await r.xack(GPS_STREAM, GPS_ES_CONSUMER_GROUP, *[eid for eid, _ in entries])
-            logger.info("Indexed %d gps points to ES", len(docs))
+        except Exception:  # noqa: BLE001 — ES/Redis down: keep the fixes pending, retry
+            logger.exception("indexing %d gps points failed; retrying", len(entries))
+            cursor = "0"
+            await asyncio.sleep(5)
+            continue
+        logger.info("Indexed %d gps points to ES", len(entries))
 
 
 if __name__ == "__main__":

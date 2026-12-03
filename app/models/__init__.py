@@ -1,3 +1,6 @@
+# Every model module must be imported here: alembic/env.py autogenerates
+# against this package, and a missing one reads as "drop those tables".
+from app.models import commerce  # noqa: F401
 from app.models.fleet import (
     Bus,
     BusStatus,

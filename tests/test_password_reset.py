@@ -57,6 +57,9 @@ class _FakeRedis:
     async def exists(self, key):
         return 1 if key in self.store else 0
 
+    async def get(self, key):
+        return self.store.get(key)
+
 
 @pytest.fixture
 async def db():
@@ -152,6 +155,23 @@ async def test_reset_changes_the_password_and_old_one_stops_working(
     assert (await _login(client, REGISTRATION["password"])).status_code == (
         status.HTTP_401_UNAUTHORIZED
     )
+
+
+async def test_a_reset_signs_out_sessions_opened_with_the_old_password(
+    client, verify_sent, reset_sent
+) -> None:
+    """Whoever knew the old password may hold a refresh token; it must die."""
+    await _register_active(client, verify_sent)
+    stolen = (await _login(client, REGISTRATION["password"])).json()["refresh_token"]
+
+    await client.post("/api/v1/auth/forgot-password", json={"email": REGISTRATION["email"]})
+    await client.post(
+        "/api/v1/auth/reset-password",
+        json={"token": reset_sent[0]["token"], "password": NEW_PASSWORD},
+    )
+
+    refreshed = await client.post("/api/v1/auth/refresh", json={"refresh_token": stolen})
+    assert refreshed.status_code == status.HTTP_401_UNAUTHORIZED
 
 
 # --- enumeration safety -----------------------------------------------------
