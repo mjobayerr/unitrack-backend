@@ -317,7 +317,7 @@ sudo ufw allow 22/tcp && sudo ufw enable
 # 3. secrets: fill every CHANGE_ME
 cp .env.prod.example .env.prod
 python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> JWT_SECRET
-openssl rand -base64 24                      # -> POSTGRES/REDIS/ELASTICSEARCH passwords
+openssl rand -hex 24   # -> POSTGRES/REDIS/ELASTICSEARCH passwords (hex: they go in URLs)
 
 # 4. Cloudflare Zero Trust > Networks > Tunnels: create a tunnel (Docker),
 #    public hostname api.internetgk.com -> http://nginx:80, paste the token
